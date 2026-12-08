@@ -306,6 +306,30 @@ off (`WithInstallIDPath("")`).
 Metrics are exported as deltas, so a process that exports every period (or a
 CLI that exports once at exit) never has the same count added twice.
 
+### Settings and gauges
+
+How a server is configured is most of how it is used. Send a snapshot of its
+settings when it starts, and again after a configuration reload:
+
+```go
+svc := client.StartService(ctx, "mycli serve",
+	argvio.WithSettings(map[string]string{"storage": "postgres", "tls": "on"}),
+	argvio.WithGauge("conns.open", func() float64 { return float64(pool.Open()) }),
+)
+// after a reload:
+svc.ReportSettings(ctx, map[string]string{"storage": "sqlite", "tls": "off"})
+```
+
+> **Settings are sent at every tier.** Keys and values must be fixed
+> identifiers from code (`^[a-z0-9][a-z0-9._-]*$`, 64 bytes): a backend name,
+> `on`/`off`, a mode. Never a path, host, URL, port, user-typed size or secret.
+> Invalid entries are dropped, and only the first 32 settings by key are sent.
+
+A gauge is read at every heartbeat and recorded as a `cli.value` data point
+(see [Per-run values](#per-run-values)), so the server reports its
+distribution over the service's life. Negative, NaN or panicking readings are
+skipped.
+
 ### Operations
 
 A long-running process handles many operations: HTTP routes, RPC methods,
