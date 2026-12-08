@@ -22,6 +22,7 @@ type dimPoint struct {
 }
 
 func dimPoints(srv *fakeotlp.Server) []dimPoint {
+	// Metrics are exported as deltas: a series' total is the sum of its points.
 	latest := map[string]dimPoint{}
 	read := func(metric string, attrs []*commonpb.KeyValue) dimPoint {
 		p := dimPoint{metric: metric, dims: map[string]string{}}
@@ -53,13 +54,13 @@ func dimPoints(srv *fakeotlp.Server) []dimPoint {
 				case MetricCounter:
 					for _, dp := range m.GetSum().GetDataPoints() {
 						p := read(MetricCounter, dp.GetAttributes())
-						p.value = dp.GetAsInt()
+						p.value = latest[key(p)].value + dp.GetAsInt()
 						latest[key(p)] = p
 					}
 				case MetricMeasure:
 					for _, dp := range m.GetHistogram().GetDataPoints() {
 						p := read(MetricMeasure, dp.GetAttributes())
-						p.count = dp.GetCount()
+						p.count = latest[key(p)].count + dp.GetCount()
 						latest[key(p)] = p
 					}
 				}

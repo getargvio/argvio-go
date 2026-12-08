@@ -259,6 +259,53 @@ non-positive duration, or a name or label that is not
 > ID only at `Basic` and above (for reach). See
 > [docs/consent.md](docs/consent.md#product-durations-are-accepted-at-the-anonymous-tier).
 
+## Long-running commands (service mode)
+
+A command that runs for hours or days (`serve`, a daemon, a watcher) is not
+reported like a short command. A command span sent at exit would show nothing
+while it runs, nothing at all if it is killed, and skew command latency.
+Report it as a **service run** instead:
+
+```go
+svc := client.StartService(ctx, "mycli serve",
+	argvio.WithHeartbeatInterval(15*time.Minute), // the default; 1m to 1h
+)
+err := server.ListenAndServe(ctx)
+svc.Stop(ctx, argvio.StopReasonFor(err), exitCode)
+```
+
+With Cobra, mark the command and `cobrasdk` does the rest, including
+`StopPanic` on a panic and a graceful `StopShutdown` when the command returns
+a context cancellation (SIGTERM):
+
+```go
+cobrasdk.MarkService(serveCmd) // or Annotations: {"argvio.run": "service"}
+```
+
+What gets sent:
+
+| Event | When | Carries |
+|---|---|---|
+| `cli.service.started` | once | command, heartbeat interval, deployment kind (`kubernetes`, `container`, `systemd`, `launchd`, `windows_service`, `unmanaged`; see `DetectDeployment`) |
+| `cli.service.heartbeat` | every interval | uptime; at `Basic`+ current and peak resident memory and CPU time |
+| `cli.service.stopped` | on `Stop` | uptime, stop reason, exit code; at `Basic`+ peak memory and CPU time |
+
+Each lifecycle event is flushed when sent, not at exit. A process killed
+before `Stop` stops sending heartbeats, and the server counts it as lost after
+three intervals. No command span is sent for a service run.
+
+At each heartbeat the client re-reads consent from its `ConsentProvider`. If
+the user lowered their tier while the process runs, the lower tier applies to
+every record from then on; raising it takes a restart.
+
+In containers, whose file system (and stored install ID) is lost on restart,
+set `ARGVIO_INSTALL_ID` to a UUID that stays the same for the deployment, so
+restarts aren't counted as new installs. It is ignored when install IDs are
+off (`WithInstallIDPath("")`).
+
+Metrics are exported as deltas, so a process that exports every period (or a
+CLI that exports once at exit) never has the same count added twice.
+
 ## Pointing at a collector
 
 There is no hosted default endpoint — pass `WithEndpoint` explicitly.

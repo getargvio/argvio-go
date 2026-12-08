@@ -27,7 +27,12 @@ const instrumentationName = "github.com/getargvio/argvio-go"
 // vendors never need to nil-check a Client before using it.
 type Client struct {
 	disabled bool
-	tier     Tier
+	// tier is the consent tier in force, a Tier. It only ever moves down,
+	// when a long-running process re-reads consent (see Service).
+	tier atomic.Int32
+
+	consent     ConsentProvider
+	defaultTier Tier
 
 	tp *sdktrace.TracerProvider
 	mp *sdkmetric.MeterProvider
@@ -195,7 +200,8 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 	)
 
 	c := &Client{
-		tier:            tier,
+		consent:         cfg.consent,
+		defaultTier:     cfg.defaultTier,
 		tp:              tp,
 		mp:              mp,
 		lp:              lp,
@@ -218,6 +224,7 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 		exportTimeout:   cfg.exportTimeout,
 		shutdownTimeout: cfg.shutdownTimeout,
 	}
+	c.tier.Store(int32(tier)) //nolint:gosec // a Tier is 0-3
 	c.wg.Add(1)
 	go c.worker()
 
@@ -225,7 +232,7 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 }
 
 func disabledClient() *Client {
-	return &Client{disabled: true, tier: TierAnonymous, counters: &droppedCounters{}}
+	return &Client{disabled: true, counters: &droppedCounters{}}
 }
 
 func resolveConsentTier(cfg *config) Tier {
@@ -279,12 +286,35 @@ func (c *Client) runJob(job func()) {
 	job()
 }
 
-// Tier returns the consent tier resolved for this session.
+// Tier returns the consent tier in force: the one resolved for this
+// session, or a lower one a long-running process re-read since (see
+// Service).
 func (c *Client) Tier() Tier {
 	if c == nil {
 		return TierAnonymous
 	}
-	return c.tier
+	return c.currentTier()
+}
+
+// currentTier is the tier in force; c must not be nil.
+func (c *Client) currentTier() Tier {
+	return Tier(c.tier.Load())
+}
+
+// lowerTier moves the tier in force down to t, never up: a consent change
+// while the process runs may withdraw permission, but granting more takes a
+// restart, so one process never mixes records above what it started with.
+// It reports whether the tier changed.
+func (c *Client) lowerTier(t Tier) bool {
+	for {
+		cur := c.tier.Load()
+		if int32(t) >= cur { //nolint:gosec // a Tier is 0-3
+			return false
+		}
+		if c.tier.CompareAndSwap(cur, int32(t)) { //nolint:gosec // a Tier is 0-3
+			return true
+		}
+	}
 }
 
 // Disabled reports whether this Client is a no-op (explicitly disabled,

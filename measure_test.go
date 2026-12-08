@@ -35,7 +35,10 @@ func measurePoints(srv *fakeotlp.Server) []measurePoint {
 					if v := fakeotlp.Attr(dp.GetAttributes(), AttrMeasureLabel); v != nil {
 						p.label, p.hasLabel = v.GetStringValue(), true
 					}
-					latest[p.name+"|"+p.label+"|"+p.command] = p
+					k := p.name + "|" + p.label + "|" + p.command
+					p.count += latest[k].count // deltas: sum every export
+					p.sumMs += latest[k].sumMs
+					latest[k] = p
 				}
 			}
 		}

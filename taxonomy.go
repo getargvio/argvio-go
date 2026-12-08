@@ -223,7 +223,7 @@ func newSessionID() string {
 // tierAttr returns the cli.analytics.tier attribute for the resolved
 // session tier, present on every emitted record/span.
 func (c *Client) tierAttr() attribute.KeyValue {
-	return attribute.String(ResourceAttrTier, c.tier.String())
+	return attribute.String(ResourceAttrTier, c.currentTier().String())
 }
 
 // gate reports whether required is satisfied by c's resolved tier. When
@@ -233,7 +233,7 @@ func (c *Client) gate(required Tier) bool {
 	if !c.enabled() {
 		return false
 	}
-	if !c.tier.Allows(required) {
+	if !c.currentTier().Allows(required) {
 		c.counters.belowTierCeil.Add(1)
 		return false
 	}
@@ -262,7 +262,7 @@ func (c *Client) emitEventNow(ctx context.Context, name string, sev otellog.Seve
 // TierBasic+. It is a random, non-persistent identifier scoped to a
 // single process invocation — not a user or device identifier.
 func (c *Client) ensureSessionID() string {
-	if !c.tier.Allows(TierBasic) {
+	if !c.currentTier().Allows(TierBasic) {
 		return ""
 	}
 	if p := c.sessionID.Load(); p != nil {
@@ -284,7 +284,7 @@ func (c *Client) identityAttrs(sessionID string) []attribute.KeyValue {
 	if sessionID != "" {
 		attrs = append(attrs, attribute.String(AttrSessionID, sessionID))
 	}
-	if c.tier.Allows(TierBasic) {
+	if c.currentTier().Allows(TierBasic) {
 		if id := c.loadInstallID(); id != "" {
 			attrs = append(attrs, attribute.String(AttrInstallID, id))
 		}
@@ -310,7 +310,7 @@ func (c *Client) loadInstallID() string {
 // first call asks the background worker to, so data points recorded before it
 // finishes go without it, which the server reports as lower coverage.
 func (c *Client) metricInstallAttrs() []attribute.KeyValue {
-	if !c.tier.Allows(TierBasic) {
+	if !c.currentTier().Allows(TierBasic) {
 		return nil
 	}
 	if p := c.installIDReady.Load(); p != nil {
@@ -370,7 +370,7 @@ func (c *Client) RecordSessionStart(ctx context.Context) {
 		return
 	}
 	sessionID := c.ensureSessionID()
-	basic := c.tier.Allows(TierBasic)
+	basic := c.currentTier().Allows(TierBasic)
 	var startupMs int64
 	var vendorAttrs []attribute.KeyValue
 	if basic {
@@ -421,7 +421,7 @@ func (c *Client) RecordCommandInvocation(ctx context.Context, commandPath string
 	name := c.commandName(commandPath)
 	c.currentCommand.Store(&name)
 	attrs := []attribute.KeyValue{attribute.String(AttrCommandName, name)}
-	if c.tier.Allows(TierBasic) && len(flagNames) > 0 {
+	if c.currentTier().Allows(TierBasic) && len(flagNames) > 0 {
 		attrs = append(attrs, attribute.StringSlice(AttrFlagNames, flagNames))
 	}
 	sessionID := c.ensureSessionID()
@@ -481,7 +481,7 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 	spanAttrs := make([]attribute.KeyValue, 0, len(attrs)+4)
 	spanAttrs = append(spanAttrs, attrs...)
 	spanAttrs = append(spanAttrs, attribute.Int64(AttrDurationMs, r.Duration.Milliseconds()))
-	if c.tier.Allows(TierBasic) {
+	if c.currentTier().Allows(TierBasic) {
 		if len(r.FlagNames) > 0 {
 			spanAttrs = append(spanAttrs, attribute.StringSlice(AttrFlagNames, r.FlagNames))
 		}
@@ -616,7 +616,7 @@ func (c *Client) RecordUnknownCommand(ctx context.Context, suggestion string) {
 		return
 	}
 	var attrs []attribute.KeyValue
-	if c.tier.Allows(TierBasic) {
+	if c.currentTier().Allows(TierBasic) {
 		if name := c.knownCommand(suggestion); name != "" {
 			attrs = append(attrs, attribute.String(AttrSuggestion, name))
 		}
@@ -686,7 +686,7 @@ func (c *Client) RecordError(ctx context.Context, commandPath string, category E
 		}
 	}
 	attrs := []attribute.KeyValue{attribute.String(AttrCommandName, c.commandName(commandPath))}
-	basic := c.tier.Allows(TierBasic)
+	basic := c.currentTier().Allows(TierBasic)
 	if basic {
 		attrs = append(attrs, attribute.String(AttrErrorType, string(category)))
 		if validIdentifier(cfg.reason) {
@@ -728,7 +728,7 @@ func (c *Client) OptIn() (*OptInScope, bool) {
 	if c == nil {
 		return &OptInScope{}, false
 	}
-	return &OptInScope{c: c}, c.enabled() && c.tier == TierOptIn
+	return &OptInScope{c: c}, c.enabled() && c.currentTier() == TierOptIn
 }
 
 // RecordErrorDetail records an error's message and stack trace at full

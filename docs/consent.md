@@ -413,7 +413,8 @@ logging, scoped to your own judgment about what's safe.
 
 `argvio.New` resolves one tier for the whole `Client` (and therefore
 the whole process — CLI invocations are short-lived, so consent isn't
-expected to change mid-command):
+expected to change mid-command; long-running commands are the exception,
+below):
 
 1. If a `ConsentProvider` was supplied via `argvio.WithConsentProvider`,
    its `Resolve` is called once (with an internal timeout). If it
@@ -422,10 +423,18 @@ expected to change mid-command):
    from `argvio.WithDefaultTier` is used — `TierAnonymous` if that
    wasn't set either.
 
-Once resolved, the tier is fixed for the `Client`'s lifetime. There is
-no code path that re-escalates it later, including from inside
-`Record*` calls — every call re-checks the resolved tier against what
+Once resolved, the tier never goes up for the `Client`'s lifetime. There
+is no code path that re-escalates it later, including from inside
+`Record*` calls — every call re-checks the tier in force against what
 it's trying to emit and drops (never upgrades) on mismatch.
+
+**Long-running commands.** A service run (`Client.StartService`) can last
+days, during which the user may change their mind. At every heartbeat the
+`Client` calls the provider's `Resolve` again (an error counts as the default
+tier, as above). A lower tier applies at once, to every record the `Client`
+sends from then on: below `Basic` the session and install IDs, resource usage
+and every other `Basic` field stop. A higher tier is ignored until the
+process restarts, so one process never sends more than it started with.
 
 ## `ConsentProvider`
 
