@@ -60,6 +60,9 @@ type Client struct {
 	counter     metric.Int64Counter
 	measure     metric.Float64Histogram
 	value       metric.Float64Histogram
+	operation   metric.Float64Histogram
+
+	operationNames operationNames
 
 	counters *droppedCounters
 
@@ -199,6 +202,13 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 		metric.WithExplicitBucketBoundaries(valueBuckets...),
 	)
 
+	operation, _ := meter.Float64Histogram(
+		MetricOperationDuration,
+		metric.WithUnit("ms"),
+		metric.WithDescription("Operations a long-running process handled."),
+		metric.WithExplicitBucketBoundaries(measureBucketsMs...),
+	)
+
 	c := &Client{
 		consent:         cfg.consent,
 		defaultTier:     cfg.defaultTier,
@@ -218,6 +228,7 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 		counter:         counter,
 		measure:         measure,
 		value:           value,
+		operation:       operation,
 		counters:        &droppedCounters{},
 		jobs:            make(chan func(), cfg.queueSize),
 		stopCh:          make(chan struct{}),

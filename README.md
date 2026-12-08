@@ -306,6 +306,43 @@ off (`WithInstallIDPath("")`).
 Metrics are exported as deltas, so a process that exports every period (or a
 CLI that exports once at exit) never has the same count added twice.
 
+### Operations
+
+A long-running process handles many operations: HTTP routes, RPC methods,
+jobs. `RecordOperation` aggregates them in the process (a histogram per name,
+kind and outcome, exported periodically), so a call per request is cheap and
+never sends one record per request:
+
+```go
+client.RecordOperation(ctx, "job.reindex", argvio.OperationJob, argvio.OutcomeOK, elapsed)
+```
+
+Ready-made integrations record them for you:
+
+```go
+// net/http: the route template from http.ServeMux (Go 1.22 patterns),
+// or any router via httpsdk.WithRoute.
+http.ListenAndServe(addr, httpsdk.Middleware(client, mux))
+
+// gRPC: the full method name.
+grpc.NewServer(
+	grpc.ChainUnaryInterceptor(grpcsdk.UnaryServerInterceptor(client)),
+	grpc.ChainStreamInterceptor(grpcsdk.StreamServerInterceptor(client)),
+)
+```
+
+> **Operation names are templates.** They are accepted at every tier,
+> anonymous included, so a name must come from the product's code or router
+> (`GET /users/{id}`, `/pkg.Service/Method`), never a concrete path or query
+> string. The SDK drops names that fail the server's pattern and, past 200
+> distinct names in a process, records new ones as `other`. Requests that
+> match no route are recorded as `unmatched`.
+
+The outcome is `ok`, `client_error` (HTTP 4xx, a bad gRPC request),
+`server_error` (HTTP 5xx, a panic, other gRPC errors) or `canceled`. At
+`Basic`+ each data point carries the install ID, so the server can count the
+installs using each operation.
+
 ## Pointing at a collector
 
 There is no hosted default endpoint — pass `WithEndpoint` explicitly.
