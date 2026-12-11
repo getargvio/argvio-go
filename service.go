@@ -79,6 +79,8 @@ type ServiceOption func(*serviceConfig)
 type serviceConfig struct {
 	interval   time.Duration
 	deployment DeploymentKind
+	settings   map[string]string
+	gauges     []pendingGauge
 }
 
 // WithHeartbeatInterval sets how often the service sends a heartbeat,
@@ -107,6 +109,8 @@ type Service struct {
 	command  string
 	start    time.Time
 	interval time.Duration
+
+	gauges []gauge
 
 	stopOnce sync.Once
 	done     chan struct{}
@@ -172,7 +176,14 @@ func (c *Client) StartService(ctx context.Context, commandPath string, opts ...S
 		)
 		c.emitEventNow(ctx, EventServiceStarted, otellog.SeverityInfo1, append(attrs, c.identityAttrs(sessionID)...)...)
 	})
-	s.flush(ctx)
+	for _, g := range cfg.gauges {
+		s.gauges = append(s.gauges, gauge{value: c.Value(g.name, g.opts...), read: g.read})
+	}
+	if cfg.settings != nil {
+		s.ReportSettings(ctx, cfg.settings) // flushes the start event too
+	} else {
+		s.flush(ctx)
+	}
 
 	s.wg.Add(1)
 	go s.heartbeats(context.WithoutCancel(ctx))
@@ -211,6 +222,7 @@ func (s *Service) heartbeat(ctx context.Context) {
 		return
 	}
 	c.recheckConsent()
+	s.sampleGauges(ctx)
 	attrs := append(s.baseAttrs(), attribute.Int64(AttrServiceUptimeMs, time.Since(s.start).Milliseconds()))
 	if c.currentTier().Allows(TierBasic) {
 		attrs = append(attrs, usageAttrs(true)...)

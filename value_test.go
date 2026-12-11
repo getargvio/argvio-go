@@ -35,7 +35,9 @@ func valuePoints(srv *fakeotlp.Server) map[string]valuePoint {
 						buckets:    dp.GetBucketCounts(),
 						metricUnit: m.GetUnit(),
 					}
-					out[p.name+"|"+p.severity] = p
+					k := p.name + "|" + p.severity
+					p.count += out[k].count // deltas: sum every export
+					out[k] = p
 				}
 			}
 		}
