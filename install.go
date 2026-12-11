@@ -12,6 +12,17 @@ import (
 // CLI's own config directory, holding the install ID.
 const installIDFile = "argvio-install-id"
 
+// InstallIDEnvVar names the environment variable that sets the install ID
+// instead of the stored one: a UUID (lowercase, as newUUID makes them).
+// Meant for long-running processes in containers, whose file system (and so
+// the stored ID) is lost on every restart, which would count each restart
+// as a new install. Give each deployment one stable value, for example from
+// a Kubernetes Secret or a value generated once by the operator, never a
+// host name or anything identifying a person. An invalid value is ignored,
+// and so is the variable when the vendor turned install IDs off
+// (WithInstallIDPath("")).
+const InstallIDEnvVar = "ARGVIO_INSTALL_ID"
+
 // WithInstallIDPath overrides where the install ID (see AttrInstallID) is
 // persisted. Defaults to argvio-install-id in the same per-CLI config
 // directory as FileConsentProvider's consent file. An empty path turns
@@ -55,13 +66,18 @@ func resolveInstallIDPath(cfg *config) string {
 	return filepath.Join(filepath.Dir(consentPath), installIDFile)
 }
 
-// loadOrCreateInstallID returns the install ID stored at path, generating
-// and persisting a new random one on first use. It returns "" whenever
+// loadOrCreateInstallID returns "" when install IDs are off (path is
+// empty), else the install ID from InstallIDEnvVar when set to a valid one,
+// else the one stored at path, generating and
+// persisting a new random one on first use. It returns "" whenever
 // the ID can't be persisted: an ID that changes on every run would count
 // every invocation as a new install, which is worse than no ID at all.
 func loadOrCreateInstallID(path string) string {
 	if path == "" {
 		return ""
+	}
+	if id := strings.ToLower(strings.TrimSpace(os.Getenv(InstallIDEnvVar))); validInstallID(id) {
+		return id
 	}
 	if b, err := os.ReadFile(path); err == nil { //nolint:gosec // path is the CLI's own config file, never user input
 		if id := strings.TrimSpace(string(b)); validInstallID(id) {

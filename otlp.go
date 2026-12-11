@@ -8,6 +8,7 @@ import (
 
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
@@ -104,6 +105,7 @@ func newTraceExporterHTTP(ctx context.Context, cfg *config, headers map[string]s
 
 func newMetricExporterGRPC(ctx context.Context, cfg *config, headers map[string]string) (sdkmetric.Exporter, error) {
 	opts := []otlpmetricgrpc.Option{
+		otlpmetricgrpc.WithTemporalitySelector(deltaTemporality),
 		otlpmetricgrpc.WithHeaders(headers),
 		otlpmetricgrpc.WithTimeout(cfg.exportTimeout),
 	}
@@ -120,6 +122,7 @@ func newMetricExporterGRPC(ctx context.Context, cfg *config, headers map[string]
 
 func newMetricExporterHTTP(ctx context.Context, cfg *config, headers map[string]string) (sdkmetric.Exporter, error) {
 	opts := []otlpmetrichttp.Option{
+		otlpmetrichttp.WithTemporalitySelector(deltaTemporality),
 		otlpmetrichttp.WithHeaders(headers),
 		otlpmetrichttp.WithTimeout(cfg.exportTimeout),
 	}
@@ -175,4 +178,13 @@ func newLogExporterHTTP(ctx context.Context, cfg *config, headers map[string]str
 func hasScheme(endpoint string) bool {
 	u, err := url.Parse(endpoint)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// deltaTemporality exports every instrument as a delta: what was recorded
+// since the previous export. The server sums data points and rejects
+// cli.counter, cli.measure and cli.value sent cumulative, since a process
+// that exports more than once (a long-running one exports every period)
+// would otherwise be counted again at each export.
+func deltaTemporality(sdkmetric.InstrumentKind) metricdata.Temporality {
+	return metricdata.DeltaTemporality
 }

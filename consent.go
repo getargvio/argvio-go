@@ -3,9 +3,10 @@ package argvio
 import "context"
 
 // ConsentProvider resolves the consent tier that should be used for the
-// current process. Implementations are consulted once per Client
-// (cached for the process lifetime — consent is not expected to change
-// mid-invocation of a short-lived CLI command).
+// current process. Implementations are consulted once when the Client is
+// built, and again at every heartbeat of a long-running command
+// (Client.StartService), where a lower tier than the one in force applies
+// from then on and a higher one is ignored until restart.
 //
 // Implementations must not panic and must not block indefinitely; New
 // applies an internal timeout when calling Resolve. A ConsentProvider

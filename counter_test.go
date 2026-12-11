@@ -32,7 +32,9 @@ func counterPoints(srv *fakeotlp.Server) []counterPoint {
 					if v := fakeotlp.Attr(dp.GetAttributes(), AttrCounterLabel); v != nil {
 						p.label, p.hasLabel = v.GetStringValue(), true
 					}
-					latest[p.name+"|"+p.label+"|"+p.command] = p
+					k := p.name + "|" + p.label + "|" + p.command
+					p.value += latest[k].value // deltas: sum every export
+					latest[k] = p
 				}
 			}
 		}

@@ -498,6 +498,7 @@ func wrapRunE(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig) {
 		inner := cmd.RunE
 		cmd.RunE = func(c *cobra.Command, args []string) error {
 			defer recordPanic(c, client, cfg)
+			startServiceIfMarked(c, client)
 			err := inner(c, args)
 			code := 0
 			if err != nil {
@@ -510,6 +511,7 @@ func wrapRunE(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig) {
 		inner := cmd.Run
 		cmd.RunE = func(c *cobra.Command, args []string) error {
 			defer recordPanic(c, client, cfg)
+			startServiceIfMarked(c, client)
 			inner(c, args)
 			recordOutcome(c, client, cfg, nil, 0)
 			return nil
@@ -624,6 +626,20 @@ var errExitCode = errors.New("cobrasdk: command exited with a non-zero code")
 func recordOutcome(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig, err error, exitCode int) {
 	ctx := cmd.Context()
 	path := cmd.CommandPath()
+	if svc := argvio.ServiceFromContext(ctx); svc != nil && IsService(cmd) {
+		reason := argvio.StopReasonFor(err)
+		if errors.Is(err, errPanic) {
+			reason = argvio.StopPanic
+		}
+		svc.Stop(ctx, reason, exitCode)
+		// A service ended by cancellation (SIGTERM, a shutdown request)
+		// stopped as asked; only a real failure is an error.
+		if reason == argvio.StopError || reason == argvio.StopPanic {
+			category, why := cfg.classify(err)
+			client.RecordError(ctx, path, category, argvio.WithReason(why))
+		}
+		return
+	}
 	result := argvio.CommandResult{Path: path, FlagNames: changedFlagNames(cmd), ExitCode: exitCode}
 	if start, ok := ctx.Value(startTimeKey{}).(time.Time); ok {
 		result.Start, result.Duration = start, time.Since(start)
@@ -643,4 +659,58 @@ func changedFlagNames(cmd *cobra.Command) []string {
 		names = append(names, f.Name)
 	})
 	return names
+}
+
+// ServiceAnnotation is the cobra.Command annotation that marks a
+// long-running command (serve, a daemon, a watcher): set it to
+// ServiceAnnotationValue, or call MarkService.
+const (
+	ServiceAnnotation      = "argvio.run"
+	ServiceAnnotationValue = "service"
+)
+
+// serviceOptions holds the options MarkService was given, per command.
+var serviceOptions sync.Map // *cobra.Command -> []argvio.ServiceOption
+
+// MarkService marks cmd as a long-running command. Its runs are then
+// reported as service runs (argvio.Client.StartService) instead of
+// commands: the wrapper InstrumentCobra installs starts the run right
+// before cmd's Run/RunE, puts it in the command's context
+// (argvio.ServiceFromContext), and stops it when Run/RunE returns, with
+// argvio.StopReasonFor of the returned error (a context cancellation is a
+// graceful shutdown) or argvio.StopPanic on a panic. No command span is
+// recorded for it, so its duration never skews command latency, and an
+// error is recorded only for a real failure. opts are passed to
+// StartService. Safe to call before or after InstrumentCobra.
+func MarkService(cmd *cobra.Command, opts ...argvio.ServiceOption) {
+	if cmd == nil {
+		return
+	}
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[ServiceAnnotation] = ServiceAnnotationValue
+	serviceOptions.Store(cmd, opts)
+}
+
+// IsService reports whether cmd is marked as a long-running command.
+func IsService(cmd *cobra.Command) bool {
+	return cmd != nil && cmd.Annotations[ServiceAnnotation] == ServiceAnnotationValue
+}
+
+// startServiceIfMarked starts a service run for a marked command and puts
+// it in the command's context, where recordOutcome finds it.
+func startServiceIfMarked(c *cobra.Command, client *argvio.Client) {
+	if !IsService(c) {
+		return
+	}
+	var opts []argvio.ServiceOption
+	if o, ok := serviceOptions.Load(c); ok {
+		opts = o.([]argvio.ServiceOption)
+	}
+	ctx := c.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.SetContext(argvio.ContextWithService(ctx, client.StartService(ctx, c.CommandPath(), opts...)))
 }

@@ -253,6 +253,37 @@ reason; a per-call option overrides the tree's one by one, and a
 `RecordExit(cmd, client, code)` when there is no error to classify; a
 non-zero code is then always recorded as `ErrorCategoryUnknown`.
 
+In a command marked with `MarkService`, `RecordExit` and `RecordExitError`
+stop its service run instead (with `StopError` for a failure) and flush it.
+
+## Long-running commands
+
+Mark a command that runs until stopped (`serve`, a daemon, a watcher):
+
+```go
+serveCmd := &cobra.Command{Use: "serve", RunE: runServer}
+cobrasdk.MarkService(serveCmd, argvio.WithHeartbeatInterval(5*time.Minute))
+```
+
+or set the annotation yourself: `Annotations: map[string]string{"argvio.run":
+"service"}` (`cobrasdk.ServiceAnnotation` / `ServiceAnnotationValue`). Either
+works before or after `InstrumentCobra`.
+
+The `RunE` wrapper then starts a service run (`Client.StartService`) right
+before the command runs and stops it when the command returns:
+
+| The command | Stop reason | Error recorded |
+|---|---|---|
+| returns nil | `shutdown` | no |
+| returns an error wrapping `context.Canceled` or `context.DeadlineExceeded` (how a server usually ends on SIGTERM) | `shutdown` | no |
+| returns another error | `error` | yes, classified as usual |
+| panics | `panic` | yes, reason `panic` |
+
+The run is in the command's context, for code that needs it:
+`argvio.ServiceFromContext(cmd.Context())`. No `cli.command.*` span or
+`cli.command.completed` event is sent for a marked command; the invocation
+event still is.
+
 ## A known limitation: persistent hooks on subcommands
 
 Cobra only runs the *first* `PersistentPreRunE` it finds walking from
