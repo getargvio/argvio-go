@@ -96,8 +96,8 @@ and is shaped by the tier the current session resolved to:
 
 | Tier | Adds |
 |---|---|
-| `Anonymous` (default) | aggregate invocation/session/exit counts only, no identifiers; vendor product counters and durations (`RecordCounter`, `RecordDuration`, `Client.Counter`, `Client.Duration`, see below) |
-| `Basic` | command path, flag names, session and install IDs, error types and reasons, feature activations, process resource usage, binary size and startup overhead, shell, terminal, stdout TTY and Go runtime version, config customization count and auth state, when you report them |
+| `Anonymous` (default) | aggregate invocation/session/exit counts only, no identifiers; vendor product counters and durations (`RecordCounter`, `RecordDuration`, `Client.Counter`, `Client.Duration`, see below) and command steps (`RecordStep`) |
+| `Basic` | command path, names of the flags set and of those left at their default (never values), session and install IDs, error types and reasons, feature activations, process resource usage, binary size and startup overhead, shell, terminal, stdout TTY and Go runtime version, config customization count and auth state, when you report them |
 | `Full` | reserved: nothing beyond `Basic` in this SDK |
 | `Opt-in+` | raw error messages and stack traces, via `Client.OptIn()` only |
 
@@ -366,6 +366,33 @@ The outcome is `ok`, `client_error` (HTTP 4xx, a bad gRPC request),
 `server_error` (HTTP 5xx, a panic, other gRPC errors) or `canceled`. At
 `Basic`+ each data point carries the install ID, so the server can count the
 installs using each operation.
+
+## Steps of a command
+
+A command that does several distinct things (the checks of a scan, the phases
+of a build) can report each one, so a trace of the run shows what it did, how
+long each part took and how it ended:
+
+```go
+client.RecordStep(ctx, argvio.Step{
+	Name:          "jwt.alg_none",
+	Status:        argvio.StepOK, // or StepSkipped, StepError with a Reason
+	Start:         start,
+	Duration:      time.Since(start),
+	Runs:          12, // one step over 12 items, reported once
+	Findings:      []string{"jwt-alg-none"},
+	CleanFindings: []string{"jwt-weak-secret"},
+})
+```
+
+Each step is a `cli.step.<name>` span under the command's own span. Record
+steps before the command ends (`cobrasdk` records the command for you). At
+most 400 are sent per command, so report a step repeated over many items once,
+with `Runs`.
+
+> **Steps are accepted at every tier**, anonymous included, like counters.
+> Names, reasons and findings must be identifiers fixed in your code, never
+> user input. Values that don't match `^[a-z0-9][a-z0-9._-]*$` are dropped.
 
 ## Pointing at a collector
 

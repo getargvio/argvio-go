@@ -76,6 +76,8 @@ command tree is assembled (after all `AddCommand` calls), not before.
 Automatic:
 - `RecordCommandInvocation` — command path + flag names, on every
   resolved, runnable command.
+- The flags left at their default (names only), on the command span. Hidden
+  and deprecated flags, `--help` and `--version` are left out.
 - `RecordExitCode` — `0` on success, `1` on any `RunE` error.
 - `RecordLatency` — wall-clock time between `PersistentPreRunE` and the
   command's `RunE` returning.
@@ -108,6 +110,8 @@ Still manual:
 
   Never pass user input as the name or label; see
   [consent.md](consent.md#product-durations-are-accepted-at-the-anonymous-tier).
+- Steps — `client.RecordStep` for each distinct part of a command, before it
+  returns; they are nested under its span.
 - Raw error detail (`Client.OptIn()`) — never automatic at any tier, by
   design (see [consent.md](consent.md)). If you want opt-in-tier users
   to get detailed error capture, call it yourself, typically from
