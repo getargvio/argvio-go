@@ -74,6 +74,7 @@ type Client struct {
 	sessionOn atomic.Bool
 
 	currentCommand atomic.Pointer[string]
+	run            atomic.Pointer[commandRun] // the last one started, nil before the first
 	activated      sync.Map
 	knownCommands  atomic.Pointer[map[string]struct{}]
 
@@ -144,6 +145,7 @@ func New(apiKey, cliName, cliVersion string, opts ...Option) (client *Client, er
 
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
+		sdktrace.WithIDGenerator(idGenerator{}),
 		sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(
 			exps.trace,
 			sdktrace.WithMaxQueueSize(cfg.queueSize),

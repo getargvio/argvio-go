@@ -651,3 +651,36 @@ func TestPanicCaptureWithNilClient(t *testing.T) {
 		t.Fatalf("recovered %v, want boom", got)
 	}
 }
+
+func TestCommandSpanListsSetAndDefaultFlags(t *testing.T) {
+	client, srv := newTestClient(t, argvio.TierBasic)
+	root := newSampleCLI(nil)
+	root.PersistentFlags().String("config", "/home/someone/.samplecli", "")
+	sub, _, _ := root.Find([]string{"sub"})
+	sub.Flags().Bool("secret-toggle", false, "")
+	_ = sub.Flags().MarkHidden("secret-toggle")
+	sub.Flags().Bool("old", false, "")
+	_ = sub.Flags().MarkDeprecated("old", "gone")
+	InstrumentCobra(root, client)
+
+	root.SetArgs([]string{"sub", "--verbose"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	flush(t, client)
+
+	attrs := srv.Span("cli.command.sub").GetAttributes()
+	names := func(key string) string {
+		var out []string
+		for _, v := range fakeotlp.Attr(attrs, key).GetArrayValue().GetValues() {
+			out = append(out, v.GetStringValue())
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(argvio.AttrFlagNames); got != "verbose" {
+		t.Errorf("set flags = %q, want verbose", got)
+	}
+	if got := names(argvio.AttrFlagDefaults); got != "config,name" {
+		t.Errorf("default flags = %q, want config,name", got)
+	}
+}

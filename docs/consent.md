@@ -46,6 +46,7 @@ numbers even from users who've never made a choice.
 | `RecordUnknownCommand` | bare `cli.command.unknown` event: an attempt happened, nothing else (see [Unknown commands](#unknown-commands)) |
 | `RecordCounter` | a `cli.counter` data point: counter name, optional label, command name (see [Product counters](#product-counters-are-accepted-at-the-anonymous-tier)) |
 | `RecordDuration` | a `cli.measure` histogram point: measure name, optional label, command name (see [Product durations](#product-durations-are-accepted-at-the-anonymous-tier)) |
+| `RecordStep` | a `cli.step.<name>` span: step name, status, reason, run and request counts and finding identifiers, all fixed in your code. Steps share a trace ID, random per command, with the command's span and its events |
 
 ### TierBasic
 
@@ -68,6 +69,11 @@ Also adds:
   `"deploy.dry-run"`), never anything derived from user input. It is cut to
   64 bytes, and each distinct feature is sent at most once per process; the
   server works out an install's first use of a feature itself.
+- `RecordCommand` adds two lists of flag names to the `cli.command.<name>`
+  span: `cli.flag.names`, the flags the user set, and `cli.flag.defaults`,
+  the others the command accepts, which ran with their default. Neither
+  carries a value, not even a default one, since a default can be computed on
+  the user's machine.
 - `RecordCommand` adds the process's resource usage to the
   `cli.command.<name>` span: `cli.process.peak_rss_bytes` (peak resident
   memory, in bytes) and `cli.process.cpu_time_ms` (user plus system CPU

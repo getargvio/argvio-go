@@ -34,9 +34,10 @@ const (
 	AttrSuggestion    = "cli.command.suggestion" // TierBasic+, a known command name
 	AttrExitCode      = "cli.command.exit_code"
 	AttrDurationMs    = "cli.command.duration_ms"
-	AttrFlagNames     = "cli.flag.names" // TierBasic+
-	AttrSessionID     = "cli.session_id" // TierBasic+
-	AttrInstallID     = "cli.install_id" // TierBasic+
+	AttrFlagNames     = "cli.flag.names"    // TierBasic+
+	AttrFlagDefaults  = "cli.flag.defaults" // TierBasic+, on the command span
+	AttrSessionID     = "cli.session_id"    // TierBasic+
+	AttrInstallID     = "cli.install_id"    // TierBasic+
 	AttrHelpFlag      = "cli.help.flag"
 	AttrInstallMethod = "cli.install.method"
 	AttrFeature       = "cli.activation.feature" // TierBasic+
@@ -119,6 +120,9 @@ const (
 
 // maxCommandNameLength is the server's max_length for cli.command.name.
 const maxCommandNameLength = 128
+
+// maxDefaultFlagNames is the server's max_items for cli.flag.defaults.
+const maxDefaultFlagNames = 256
 
 // maxFeatureLength is the server's max_length for cli.activation.feature.
 const maxFeatureLength = 64
@@ -420,6 +424,8 @@ func (c *Client) RecordCommandInvocation(ctx context.Context, commandPath string
 	}
 	name := c.commandName(commandPath)
 	c.currentCommand.Store(&name)
+	c.run.Store(newRun(ctx))
+	ctx = c.eventContext(ctx)
 	attrs := []attribute.KeyValue{attribute.String(AttrCommandName, name)}
 	if c.currentTier().Allows(TierBasic) && len(flagNames) > 0 {
 		attrs = append(attrs, attribute.StringSlice(AttrFlagNames, flagNames))
@@ -437,6 +443,10 @@ type CommandResult struct {
 	// FlagNames are the names (never values) of the flags the user set.
 	// Only sent at TierBasic+.
 	FlagNames []string
+	// DefaultFlagNames are the names of the other flags the command accepts,
+	// which it ran with the default of. Never their values, which may be
+	// computed on the user's machine. Only sent at TierBasic+, at most 256.
+	DefaultFlagNames []string
 	// Start is when the command began. Zero means Duration before now.
 	Start time.Time
 	// Duration is how long the command ran.
@@ -472,6 +482,8 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 	if start.IsZero() {
 		start = time.Now().Add(-r.Duration)
 	}
+	eventCtx := c.eventContext(ctx)
+	run := c.endRun()
 	name := c.commandName(r.Path)
 	attrs := []attribute.KeyValue{
 		c.tierAttr(),
@@ -485,6 +497,9 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 		if len(r.FlagNames) > 0 {
 			spanAttrs = append(spanAttrs, attribute.StringSlice(AttrFlagNames, r.FlagNames))
 		}
+		if n := min(len(r.DefaultFlagNames), maxDefaultFlagNames); n > 0 {
+			spanAttrs = append(spanAttrs, attribute.StringSlice(AttrFlagDefaults, r.DefaultFlagNames[:n]))
+		}
 		peakRSS, cpuTime := readProcessUsage()
 		if peakRSS > 0 {
 			spanAttrs = append(spanAttrs, attribute.Int64(AttrPeakRSSBytes, peakRSS))
@@ -495,7 +510,7 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 	}
 	sessionID := c.ensureSessionID()
 	c.dispatch(func() {
-		_, span := c.tracer.Start(ctx, SpanCommandPrefix+name,
+		_, span := c.tracer.Start(commandSpanContext(ctx, run), SpanCommandPrefix+name,
 			trace.WithTimestamp(start),
 			trace.WithAttributes(spanAttrs...),
 		)
@@ -510,7 +525,7 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 		// The completed event ties the outcome to the session and install,
 		// which the span can't carry; the server's activation and friction
 		// views are built from it.
-		c.emitEventNow(ctx, EventCommandCompleted, otellog.SeverityInfo1, append([]attribute.KeyValue{
+		c.emitEventNow(eventCtx, EventCommandCompleted, otellog.SeverityInfo1, append([]attribute.KeyValue{
 			attribute.String(AttrCommandName, name),
 			attribute.Int(AttrExitCode, r.ExitCode),
 			attribute.Int64(AttrDurationMs, r.Duration.Milliseconds()),
@@ -554,6 +569,7 @@ func (c *Client) RecordFeatureActivated(ctx context.Context, feature string) {
 		attrs = append(attrs, attribute.String(AttrCommandName, *p))
 	}
 	sessionID := c.ensureSessionID()
+	ctx = c.eventContext(ctx)
 	c.dispatch(func() {
 		c.emitEventNow(ctx, EventFeatureActivated, otellog.SeverityInfo1, append(attrs, c.identityAttrs(sessionID)...)...)
 	})
@@ -694,11 +710,12 @@ func (c *Client) RecordError(ctx context.Context, commandPath string, category E
 		}
 	}
 	metricAttrs := append([]attribute.KeyValue{c.tierAttr()}, attrs...)
+	eventCtx := c.eventContext(ctx)
 	sessionID := c.ensureSessionID()
 	c.dispatch(func() {
 		c.errorEvents.Add(ctx, 1, metric.WithAttributes(metricAttrs...))
 		if basic {
-			c.emitEventNow(ctx, EventErrorRaised, otellog.SeverityError1, append(attrs, c.identityAttrs(sessionID)...)...)
+			c.emitEventNow(eventCtx, EventErrorRaised, otellog.SeverityError1, append(attrs, c.identityAttrs(sessionID)...)...)
 		}
 	})
 }
@@ -749,7 +766,7 @@ func (s *OptInScope) RecordErrorDetail(ctx context.Context, commandPath string, 
 		attribute.String(AttrCommandName, c.commandName(commandPath)),
 		attribute.String(AttrErrorMessage, err.Error()),
 	}
-	c.emitEvent(ctx, EventErrorRaised, otellog.SeverityError1, attrs...)
+	c.emitEvent(c.eventContext(ctx), EventErrorRaised, otellog.SeverityError1, attrs...)
 }
 
 // RecordErrorDetailWithStack is identical to RecordErrorDetail but also
@@ -772,5 +789,5 @@ func (s *OptInScope) RecordErrorDetailWithStack(ctx context.Context, commandPath
 	if len(stack) > 0 {
 		attrs = append(attrs, attribute.String(AttrErrorStack, string(stack)))
 	}
-	c.emitEvent(ctx, EventErrorRaised, otellog.SeverityError1, attrs...)
+	c.emitEvent(c.eventContext(ctx), EventErrorRaised, otellog.SeverityError1, attrs...)
 }

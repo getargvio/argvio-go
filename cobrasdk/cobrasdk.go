@@ -640,7 +640,7 @@ func recordOutcome(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig, e
 		}
 		return
 	}
-	result := argvio.CommandResult{Path: path, FlagNames: changedFlagNames(cmd), ExitCode: exitCode}
+	result := argvio.CommandResult{Path: path, FlagNames: changedFlagNames(cmd), DefaultFlagNames: defaultFlagNames(cmd), ExitCode: exitCode}
 	if start, ok := ctx.Value(startTimeKey{}).(time.Time); ok {
 		result.Start, result.Duration = start, time.Since(start)
 	}
@@ -649,6 +649,20 @@ func recordOutcome(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig, e
 		category, reason := cfg.classify(err)
 		client.RecordError(ctx, path, category, argvio.WithReason(reason))
 	}
+}
+
+// defaultFlagNames returns the names of the flags cmd accepts (local and
+// inherited) that the user left at their default, never their values. Hidden
+// and deprecated flags are left out, as are the --help and --version cobra
+// adds to every command.
+func defaultFlagNames(cmd *cobra.Command) []string {
+	var names []string
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if !f.Changed && !f.Hidden && f.Deprecated == "" && f.Name != "help" && f.Name != "version" {
+			names = append(names, f.Name)
+		}
+	})
+	return names
 }
 
 // changedFlagNames returns the names of flags the user actually set on
