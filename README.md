@@ -367,6 +367,24 @@ The outcome is `ok`, `client_error` (HTTP 4xx, a bad gRPC request),
 `Basic`+ each data point carries the install ID, so the server can count the
 installs using each operation.
 
+## Outcome of a command
+
+A non-zero exit code counts as a failure by default. A scanner or a linter
+also exits non-zero to say it found something, often with the same code as
+when it breaks, so each CLI can decide:
+
+```go
+cobrasdk.InstrumentCobra(rootCmd, client, cobrasdk.WithOutcome(func(e cobrasdk.Exit) argvio.CommandOutcome {
+	if e.Code == 1 && e.Err == nil { // found something; a failure has an error
+		return argvio.CommandSuccess
+	}
+	return argvio.CommandOutcomeByExitCode
+}))
+```
+
+A run declared a success records no error and doesn't count in the error rate.
+Its exit code is still reported. Without Cobra, set `CommandResult.Outcome`.
+
 ## Steps of a command
 
 A command that does several distinct things (the checks of a scan, the phases

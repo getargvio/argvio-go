@@ -86,6 +86,10 @@ Automatic:
 - `RecordHelpFlagUsage` — on any help invocation.
 - `RecordUnknownCommand` — a mistyped subcommand of a parent with no `Run`; for the root, call `cobrasdk.Execute` (see [Unknown commands](#unknown-commands)).
 
+By default a non-zero exit code is a failure. If yours also mean something
+else (a scanner that found something), pass `WithOutcome` to decide per run;
+see [Outcome of a command](../README.md#outcome-of-a-command).
+
 Still manual:
 - `RecordSessionStart`/`RecordSessionEnd` — a "session" here is your
   process invocation, which Cobra has no concept of. Call these

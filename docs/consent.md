@@ -46,6 +46,7 @@ numbers even from users who've never made a choice.
 | `RecordUnknownCommand` | bare `cli.command.unknown` event: an attempt happened, nothing else (see [Unknown commands](#unknown-commands)) |
 | `RecordCounter` | a `cli.counter` data point: counter name, optional label, command name (see [Product counters](#product-counters-are-accepted-at-the-anonymous-tier)) |
 | `RecordDuration` | a `cli.measure` histogram point: measure name, optional label, command name (see [Product durations](#product-durations-are-accepted-at-the-anonymous-tier)) |
+| `RecordCommand` | the `cli.command.<name>` span, metrics and completed event: command name, exit code, duration and, when declared, the outcome (`success` or `failure`) |
 | `RecordStep` | a `cli.step.<name>` span: step name, status, reason, run and request counts and finding identifiers, all fixed in your code. Steps share a trace ID, random per command, with the command's span and its events |
 
 ### TierBasic
