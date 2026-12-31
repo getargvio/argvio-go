@@ -33,6 +33,7 @@ const (
 	AttrCommandName   = "cli.command.name"
 	AttrSuggestion    = "cli.command.suggestion" // TierBasic+, a known command name
 	AttrExitCode      = "cli.command.exit_code"
+	AttrOutcome       = "cli.command.outcome" // only when declared, see CommandOutcome
 	AttrDurationMs    = "cli.command.duration_ms"
 	AttrFlagNames     = "cli.flag.names"    // TierBasic+
 	AttrFlagDefaults  = "cli.flag.defaults" // TierBasic+, on the command span
@@ -436,6 +437,32 @@ func (c *Client) RecordCommandInvocation(ctx context.Context, commandPath string
 	})
 }
 
+// CommandOutcome says whether a command did its job, for a CLI whose exit
+// code doesn't: a scanner or a linter that exits 1 because it found something
+// succeeded, while the same code after a network error is a failure.
+type CommandOutcome string
+
+const (
+	// CommandOutcomeByExitCode leaves it to the exit code: non-zero is a
+	// failure. This is the default.
+	CommandOutcomeByExitCode CommandOutcome = ""
+	// CommandSuccess is a run that did its job, whatever its exit code.
+	CommandSuccess CommandOutcome = "success"
+	// CommandFailure is a run that did not, whatever its exit code.
+	CommandFailure CommandOutcome = "failure"
+)
+
+// Failed reports whether a command that ended with o and exitCode failed.
+func (o CommandOutcome) Failed(exitCode int) bool {
+	switch o {
+	case CommandSuccess:
+		return false
+	case CommandFailure:
+		return true
+	}
+	return exitCode != 0
+}
+
 // CommandResult describes one completed command, for RecordCommand.
 type CommandResult struct {
 	// Path is the full command path, as for RecordCommandInvocation.
@@ -451,8 +478,11 @@ type CommandResult struct {
 	Start time.Time
 	// Duration is how long the command ran.
 	Duration time.Duration
-	// ExitCode is the command's exit code; non-zero counts as an error.
+	// ExitCode is the command's exit code. It is always reported as given.
 	ExitCode int
+	// Outcome says whether the command failed when ExitCode doesn't. Empty,
+	// or anything but the constants, leaves it to ExitCode.
+	Outcome CommandOutcome
 }
 
 // RecordCommand records a completed command: a cli.command.<name> span
@@ -490,8 +520,13 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 		attribute.String(AttrCommandName, name),
 		attribute.Int(AttrExitCode, r.ExitCode),
 	}
-	spanAttrs := make([]attribute.KeyValue, 0, len(attrs)+4)
+	var outcomeAttrs []attribute.KeyValue // not on the metrics
+	if r.Outcome == CommandSuccess || r.Outcome == CommandFailure {
+		outcomeAttrs = append(outcomeAttrs, attribute.String(AttrOutcome, string(r.Outcome)))
+	}
+	spanAttrs := make([]attribute.KeyValue, 0, len(attrs)+6)
 	spanAttrs = append(spanAttrs, attrs...)
+	spanAttrs = append(spanAttrs, outcomeAttrs...)
 	spanAttrs = append(spanAttrs, attribute.Int64(AttrDurationMs, r.Duration.Milliseconds()))
 	if c.currentTier().Allows(TierBasic) {
 		if len(r.FlagNames) > 0 {
@@ -514,7 +549,7 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 			trace.WithTimestamp(start),
 			trace.WithAttributes(spanAttrs...),
 		)
-		if r.ExitCode != 0 {
+		if r.Outcome.Failed(r.ExitCode) {
 			span.SetStatus(codes.Error, "")
 		}
 		span.End(trace.WithTimestamp(start.Add(r.Duration)))
@@ -529,7 +564,7 @@ func (c *Client) RecordCommand(ctx context.Context, r CommandResult) {
 			attribute.String(AttrCommandName, name),
 			attribute.Int(AttrExitCode, r.ExitCode),
 			attribute.Int64(AttrDurationMs, r.Duration.Milliseconds()),
-		}, c.identityAttrs(sessionID)...)...)
+		}, append(outcomeAttrs, c.identityAttrs(sessionID)...)...)...)
 	})
 }
 

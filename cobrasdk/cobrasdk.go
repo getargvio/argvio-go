@@ -105,6 +105,8 @@ type hookConfig struct {
 	reason   func(error) string
 	both     func(error) (argvio.ErrorCategory, string)
 
+	outcome func(Exit) argvio.CommandOutcome
+
 	captureHelp    bool
 	captureRunE    bool
 	captureUnknown bool
@@ -146,6 +148,23 @@ const panicFlushTimeout = 2 * time.Second
 // errPanic stands in for the error of a command that panicked. It carries no
 // part of the panic value.
 var errPanic = errors.New("cobrasdk: command panicked")
+
+// outcomeOf returns the outcome the vendor declares for a run. A function
+// that panics must not break the host CLI, so it declares none.
+func (c *hookConfig) outcomeOf(cmd *cobra.Command, err error, code int) (o argvio.CommandOutcome) {
+	if c.outcome == nil || errors.Is(err, errPanic) {
+		return argvio.CommandOutcomeByExitCode
+	}
+	defer func() {
+		if recover() != nil {
+			o = argvio.CommandOutcomeByExitCode
+		}
+	}()
+	if errors.Is(err, errExitCode) {
+		err = nil // a placeholder, not an error of the command
+	}
+	return c.outcome(Exit{Command: cmd, Code: code, Err: err})
+}
 
 // WithErrorClassifier supplies a function that maps an error returned
 // by a command's RunE to an argvio.ErrorCategory. Without this option,
@@ -190,6 +209,43 @@ func WithErrorClassification(f func(error) (argvio.ErrorCategory, string)) HookO
 	return func(c *hookConfig) {
 		if f != nil {
 			c.both, c.category, c.reason = f, nil, nil
+		}
+	}
+}
+
+// Exit is how a command ended, for WithOutcome.
+type Exit struct {
+	// Command is the command that ran.
+	Command *cobra.Command
+	// Code is the exit code being recorded.
+	Code int
+	// Err is the error the command returned or was given to RecordExitError,
+	// nil when there was none, as with RecordExit.
+	Err error
+}
+
+// WithOutcome supplies the function that decides whether a command failed,
+// for a CLI whose non-zero exit codes are not all failures. By default, and
+// when f returns argvio.CommandOutcomeByExitCode, any non-zero exit code is a
+// failure.
+//
+// A run f calls a success records no error, whatever its exit code, which is
+// still reported as it is. For example, a scanner that calls RecordExit with
+// 1 when it found something, and RecordExitError with 1 when it broke:
+//
+//	cobrasdk.WithOutcome(func(e cobrasdk.Exit) argvio.CommandOutcome {
+//	    if e.Code == 1 && e.Err == nil {
+//	        return argvio.CommandSuccess
+//	    }
+//	    return argvio.CommandOutcomeByExitCode
+//	})
+//
+// f is not called for a command that panicked, always a failure, nor for one
+// marked with MarkService.
+func WithOutcome(f func(Exit) argvio.CommandOutcome) HookOption {
+	return func(c *hookConfig) {
+		if f != nil {
+			c.outcome = f
 		}
 	}
 }
@@ -558,7 +614,8 @@ func recordPanic(c *cobra.Command, client *argvio.Client, cfg *hookConfig) {
 //	    os.Exit(1)
 //	}
 //
-// A non-zero code is also recorded as an error of unknown category. Safe to
+// A non-zero code is also recorded as an error of unknown category, unless
+// the tree's WithOutcome says the command succeeded. Safe to
 // call with a nil client.
 func RecordExit(cmd *cobra.Command, client *argvio.Client, code int) {
 	if cmd == nil {
@@ -568,7 +625,7 @@ func RecordExit(cmd *cobra.Command, client *argvio.Client, code int) {
 	if code != 0 {
 		err = errExitCode
 	}
-	recordOutcome(cmd, client, &hookConfig{}, err, code)
+	recordOutcome(cmd, client, &hookConfig{outcome: classifierFor(cmd).outcome}, err, code)
 }
 
 // RecordExitError is RecordExit for a command that ends the process itself
@@ -644,8 +701,9 @@ func recordOutcome(cmd *cobra.Command, client *argvio.Client, cfg *hookConfig, e
 	if start, ok := ctx.Value(startTimeKey{}).(time.Time); ok {
 		result.Start, result.Duration = start, time.Since(start)
 	}
+	result.Outcome = cfg.outcomeOf(cmd, err, exitCode)
 	client.RecordCommand(ctx, result)
-	if err != nil {
+	if err != nil && result.Outcome != argvio.CommandSuccess {
 		category, reason := cfg.classify(err)
 		client.RecordError(ctx, path, category, argvio.WithReason(reason))
 	}
